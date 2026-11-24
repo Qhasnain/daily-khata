@@ -140,6 +140,8 @@ def del_purchase(pid: int, s: Session = Depends(db)):
 @r.get("/purchases")
 def purchases(start: Optional[dt.date] = None, end: Optional[dt.date] = None, product: Optional[str] = None,
               category: Optional[str] = None, s: Session = Depends(db)):
+    if start and end and start > end:
+        raise HTTPException(400, "Start date is after end date")
     q = select(Purchase).order_by(Purchase.date.desc(), Purchase.id.desc())
     if start: q = q.where(Purchase.date >= start)
     if end: q = q.where(Purchase.date <= end)
@@ -150,26 +152,80 @@ def purchases(start: Optional[dt.date] = None, end: Optional[dt.date] = None, pr
 
 def summarize(s: Session, start: Optional[dt.date], end: Optional[dt.date]):
     q = select(Purchase)
-    if start: q = q.where(Purchase.date >= start)
-    if end: q = q.where(Purchase.date <= end)
+    if start:
+        q = q.where(Purchase.date >= start)
+    if end:
+        q = q.where(Purchase.date <= end)
+
     ps = list(s.scalars(q))
-    by_day, by_prod, by_cat, milk = {}, {}, {}, 0.0
+    zero = Decimal("0")
+    by_day, by_prod, by_cat = {}, {}, {}
+    milk = zero
+
     for p in ps:
         for i in p.items:
-            sub, qty = float(i.subtotal), float(i.quantity); k = p.date.isoformat(); c = i.category_name or "Uncategorised"
-            by_day[k] = by_day.get(k, 0) + sub
-            d = by_prod.setdefault(i.product_name, dict(name=i.product_name, quantity=0, total=0)); d["quantity"] += qty; d["total"] += sub
-            by_cat[c] = by_cat.get(c, 0) + sub
-            if i.category_name == "Milk": milk += qty
-    total = sum(by_day.values())
-    lo = start or min((p.date for p in ps), default=dt.date.today()); hi = end or max((p.date for p in ps), default=dt.date.today())
+            sub = i.subtotal
+            qty = i.quantity
+            day_key = p.date.isoformat()
+            category = i.category_name or "Uncategorised"
+
+            by_day[day_key] = by_day.get(day_key, zero) + sub
+
+            product = by_prod.setdefault(
+                i.product_name,
+                {"name": i.product_name, "quantity": zero, "total": zero}
+            )
+            product["quantity"] += qty
+            product["total"] += sub
+
+            by_cat[category] = by_cat.get(category, zero) + sub
+
+            if i.category_name == "Milk":
+                milk += qty
+
+    total = sum(by_day.values(), zero)
+    lo = start or min((p.date for p in ps), default=dt.date.today())
+    hi = end or max((p.date for p in ps), default=dt.date.today())
     days = max((hi - lo).days + 1, 1)
+
     top = max(by_day.items(), key=lambda x: x[1], default=None)
-    return dict(total=round(total, 2), entries=len(ps), milk_quantity=milk, days=days, average_daily=round(total / days, 2),
-        highest_day=dict(date=top[0], total=round(top[1], 2)) if top else None,
-        products=sorted(by_prod.values(), key=lambda x: -x["total"]),
-        categories=[dict(name=k, total=round(v, 2)) for k, v in sorted(by_cat.items(), key=lambda x: -x[1])],
-        daily=[dict(date=k, total=round(v, 2)) for k, v in sorted(by_day.items())])
+
+    def money(value):
+        return float(value.quantize(Decimal("0.01")))
+
+    return dict(
+        total=money(total),
+        entries=len(ps),
+        milk_quantity=float(milk),
+        days=days,
+        average_daily=money(total / Decimal(days)),
+        highest_day={
+            "date": top[0],
+            "total": money(top[1])
+        } if top else None,
+        products=[
+            {
+                "name": item["name"],
+                "quantity": float(item["quantity"]),
+                "total": money(item["total"])
+            }
+            for item in sorted(
+                by_prod.values(),
+                key=lambda x: -x["total"]
+            )
+        ],
+        categories=[
+            {"name": name, "total": money(value)}
+            for name, value in sorted(
+                by_cat.items(),
+                key=lambda x: -x[1]
+            )
+        ],
+        daily=[
+            {"date": name, "total": money(value)}
+            for name, value in sorted(by_day.items())
+        ]
+    )
 
 @r.get("/summary")
 def summary(start: Optional[dt.date] = None, end: Optional[dt.date] = None, s: Session = Depends(db)):

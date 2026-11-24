@@ -1,7 +1,10 @@
-import { useState, createContext, useContext, useCallback, useEffect } from 'react'
+import { useState, createContext, useContext, useCallback, useEffect, lazy, Suspense } from 'react'
 import { LayoutDashboard, PlusCircle, Package, History, Calculator, Bell, CheckCircle2 } from 'lucide-react'
-import Dashboard from './pages/Dashboard'; import QuickAdd from './pages/QuickAdd'; import Products from './pages/Products'
-import HistoryPage from './pages/History'; import Calculate from './pages/Calculate'
+const Dashboard = lazy(() => import('./pages/Dashboard'))
+const QuickAdd = lazy(() => import('./pages/QuickAdd'))
+const Products = lazy(() => import('./pages/Products'))
+const HistoryPage = lazy(() => import('./pages/History'))
+const Calculate = lazy(() => import('./pages/Calculate'))
 import BrandMark from './components/BrandMark'; import BrandLoader from './components/BrandLoader'
 
 const Toast = createContext<(m:string)=>void>(()=>{})
@@ -18,7 +21,6 @@ function urlBase64ToUint8Array(base64String:string) {
 export default function App(){
   const [tab,setTab]=useState<string>('dash')
   const [msg,setMsg]=useState('')
-  const [v,setV]=useState(0)
   const [showIntro,setShowIntro]=useState(()=>!sessionStorage.getItem('qhouse-intro-seen'))
   const [pushEnabled,setPushEnabled]=useState(false)
   const [pushBusy,setPushBusy]=useState(false)
@@ -28,7 +30,7 @@ export default function App(){
     const timer=window.setTimeout(()=>{
       sessionStorage.setItem('qhouse-intro-seen','1')
       setShowIntro(false)
-    },1450)
+    },600)
     return ()=>window.clearTimeout(timer)
   },[showIntro])
 
@@ -44,7 +46,7 @@ export default function App(){
     setMsg(m)
     setTimeout(()=>setMsg(''),3000)
   },[])
-  const go=(t:string)=>{setTab(t);setV(x=>x+1)}
+  const go=(t:string)=>setTab(t)
 
   const enableDailyReminder=async()=>{
     if(!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)){
@@ -91,7 +93,7 @@ export default function App(){
         </div>
         {tabs.map(([k,l,I])=><button key={k} onClick={()=>go(k)} className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold transition ${tab===k?'bg-navy text-white':'hover:bg-sky/50'}`}><I size={18}/>{l}</button>)}
       </aside>
-      <main className="flex-1 p-4 pb-24 md:p-8 max-w-5xl w-full mx-auto" key={v}>
+      <main className="flex-1 p-4 pb-24 md:p-8 max-w-5xl w-full mx-auto">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-navy/10 bg-white p-3 shadow-sm">
           <div className="flex items-center gap-2">
             {pushEnabled?<CheckCircle2 size={20} className="text-emerald-600"/>:<Bell size={20} className="text-navy"/>}
@@ -102,11 +104,13 @@ export default function App(){
           </div>
           {!pushEnabled&&<button onClick={enableDailyReminder} disabled={pushBusy} className="rounded-xl bg-navy px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">{pushBusy?'Enabling…':'Enable reminder'}</button>}
         </div>
-        {tab==='dash'&&<Dashboard go={go}/>}
-        {tab==='add'&&<QuickAdd done={()=>go('dash')}/>}
-        {tab==='hist'&&<HistoryPage/>}
-        {tab==='calc'&&<Calculate/>}
-        {tab==='prod'&&<Products/>}
+        <Suspense fallback={<BrandLoader compact/>}>
+          {tab==='dash'&&<Dashboard go={go}/>}
+          {tab==='add'&&<QuickAdd done={()=>go('dash')}/>}
+          {tab==='hist'&&<HistoryPage/>}
+          {tab==='calc'&&<Calculate/>}
+          {tab==='prod'&&<Products/>}
+        </Suspense>
       </main>
       <nav className="md:hidden fixed bottom-0 inset-x-0 flex justify-around items-center bg-white border-t border-navy/10 py-2">
         {(['dash','hist','add','calc','prod'] as const).map(k=>{
