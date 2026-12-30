@@ -1,10 +1,20 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Trash2 } from 'lucide-react'
 import { api, inr, dmy, Purchase } from '../api'; import { useToast } from '../App'
 export default function HistoryPage(){
   const toast=useToast(); const [rows,setRows]=useState<Purchase[]|null>(null); const [start,setStart]=useState(''); const [end,setEnd]=useState(''); const [product,setProduct]=useState('')
-  const load=()=>{const p=new URLSearchParams(); if(start)p.set('start',start); if(end)p.set('end',end); if(product)p.set('product',product); api.get<Purchase[]>('/purchases?'+p).then(setRows).catch(e=>toast(e.message))}
-  useEffect(load,[start,end,product])
+  const load=useCallback(()=>{
+    const p=new URLSearchParams(); if(start)p.set('start',start); if(end)p.set('end',end); if(product)p.set('product',product)
+    let active=true
+    api.get<Purchase[]>('/purchases?'+p).then(data=>{if(active)setRows(data)}).catch(e=>{if(active)toast(e.message)})
+    return ()=>{active=false}
+  },[start,end,product,toast])
+  useEffect(()=>{
+    const delay=product?250:0
+    let cancel:(()=>void)|undefined
+    const timer=window.setTimeout(()=>{cancel=load()},delay)
+    return ()=>{window.clearTimeout(timer);if(cancel)cancel()}
+  },[load,product])
   const del=async(id:number)=>{ if(!confirm('Delete this purchase? This cannot be undone.')) return; await api.del(`/purchases/${id}`); toast('Purchase deleted'); load() }
   return <div className="space-y-4"><h1 className="text-2xl font-extrabold">Purchase history</h1>
     <div className="grid gap-3 sm:grid-cols-3"><input type="date" className="input" value={start} onChange={e=>setStart(e.target.value)} aria-label="From"/><input type="date" className="input" value={end} onChange={e=>setEnd(e.target.value)} aria-label="To"/><input className="input" placeholder="Search product" value={product} onChange={e=>setProduct(e.target.value)}/></div>

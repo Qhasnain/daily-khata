@@ -2,7 +2,7 @@ import BrandMark from './BrandMark'
 
 export default function BrandLoader({ compact = false }: { compact?: boolean }) {
   return (
-    <div className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[#F8F6F0]">
+    <div className={compact ? "flex min-h-[60vh] flex-col items-center justify-center bg-[#F8F6F0]" : "fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[#F8F6F0]"}>
       <div className="qhouse-loader-mark">
         <BrandMark size={104} />
       </div>

@@ -1,13 +1,23 @@
-import os, datetime as dt, json, hmac
+import os, datetime as dt, json, hmac, time
 from decimal import Decimal
 from typing import Optional
 from fastapi import FastAPI, APIRouter, Depends, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, String, ForeignKey, Numeric, Date, Boolean, Text, DateTime, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker, Session
 
-engine = create_engine(os.getenv("DATABASE_URL", "postgresql+psycopg2://khata:khata@localhost:5432/khata"), pool_pre_ping=True)
+DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg2://khata:khata@localhost:5432/khata")
+_engine_kwargs = {"pool_pre_ping": True}
+if DATABASE_URL.startswith(("postgresql", "postgres://")):
+    _engine_kwargs.update(
+        pool_recycle=300,
+        pool_size=5,
+        max_overflow=5,
+        connect_args={"connect_timeout": 10},
+    )
+engine = create_engine(DATABASE_URL, **_engine_kwargs)
 SessionLocal = sessionmaker(engine, expire_on_commit=False)
 
 class Base(DeclarativeBase): pass
@@ -75,16 +85,34 @@ r = APIRouter(prefix="/api")
 
 @app.on_event("startup")
 def startup():
-    Base.metadata.create_all(engine)
-    with SessionLocal() as s:
-        if s.scalar(select(Category.id).limit(1)) is None:
-            cats = {n: Category(name=n) for n in ["Milk", "Dairy", "Bakery", "Grocery"]}
-            s.add_all(cats.values()); s.flush()
-            s.add_all([Product(name="Amul Gold Milk 500 ml", brand="Amul", category_id=cats["Milk"].id, unit="pouch", price=Decimal(37)),
-                Product(name="Amul Masti Dahi ₹25", brand="Amul", category_id=cats["Dairy"].id, unit="pack", price=Decimal(25)),
-                Product(name="Amul Masti Dahi ₹10", brand="Amul", category_id=cats["Dairy"].id, unit="pack", price=Decimal(10)),
-                Product(name="Toast", brand="", category_id=cats["Bakery"].id, unit="packet", price=Decimal(30))])
-            s.commit()
+    last_exc = None
+    for attempt in range(3):
+        try:
+            Base.metadata.create_all(engine)
+            with SessionLocal() as s:
+                if s.scalar(select(Category.id).limit(1)) is None:
+                    cats = {n: Category(name=n) for n in ["Milk", "Dairy", "Bakery", "Grocery"]}
+                    s.add_all(cats.values()); s.flush()
+                    s.add_all([Product(name="Amul Gold Milk 500 ml", brand="Amul", category_id=cats["Milk"].id, unit="pouch", price=Decimal(37)),
+                        Product(name="Amul Masti Dahi ₹25", brand="Amul", category_id=cats["Dairy"].id, unit="pack", price=Decimal(25)),
+                        Product(name="Amul Masti Dahi ₹10", brand="Amul", category_id=cats["Dairy"].id, unit="pack", price=Decimal(10)),
+                        Product(name="Toast", brand="", category_id=cats["Bakery"].id, unit="packet", price=Decimal(30))])
+                    s.commit()
+            return
+        except OperationalError as exc:
+            last_exc = exc
+            if attempt < 2:
+                time.sleep(attempt + 1)
+    if last_exc is not None:
+        raise last_exc
+
+@r.get("/health")
+def health(s: Session = Depends(db)):
+    try:
+        s.execute(select(1))
+        return {"ok": True}
+    except OperationalError:
+        raise HTTPException(503, "Database is waking up. Please try again.")
 
 @r.get("/categories")
 def cats(s: Session = Depends(db)): return [dict(id=c.id, name=c.name) for c in s.scalars(select(Category).order_by(Category.name))]
@@ -117,8 +145,10 @@ def del_product(pid: int, s: Session = Depends(db)):
 
 def fill(p: Purchase, b: PurchaseIn, s: Session):
     p.date, p.note = b.date, b.note; p.items.clear()
+    product_ids = list({it.product_id for it in b.items})
+    products_by_id = {pr.id: pr for pr in s.scalars(select(Product).where(Product.id.in_(product_ids)))}
     for it in b.items:
-        pr = s.get(Product, it.product_id)
+        pr = products_by_id.get(it.product_id)
         if not pr: raise HTTPException(400, f"Unknown product {it.product_id}")
         price = it.unit_price if it.unit_price is not None else pr.price
         p.items.append(Item(product_id=pr.id, product_name=pr.name, category_name=pr.category.name if pr.category else "",
@@ -150,14 +180,7 @@ def purchases(start: Optional[dt.date] = None, end: Optional[dt.date] = None, pr
     if category: out = [p for p in out if any(i["category"] == category for i in p["items"])]
     return out
 
-def summarize(s: Session, start: Optional[dt.date], end: Optional[dt.date]):
-    q = select(Purchase)
-    if start:
-        q = q.where(Purchase.date >= start)
-    if end:
-        q = q.where(Purchase.date <= end)
-
-    ps = list(s.scalars(q))
+def _summarize_rows(ps: list[Purchase], start: Optional[dt.date], end: Optional[dt.date]):
     zero = Decimal("0")
     by_day, by_prod, by_cat = {}, {}, {}
     milk = zero
@@ -227,6 +250,14 @@ def summarize(s: Session, start: Optional[dt.date], end: Optional[dt.date]):
         ]
     )
 
+def summarize(s: Session, start: Optional[dt.date], end: Optional[dt.date]):
+    q = select(Purchase)
+    if start:
+        q = q.where(Purchase.date >= start)
+    if end:
+        q = q.where(Purchase.date <= end)
+    return _summarize_rows(list(s.scalars(q)), start, end)
+
 @r.get("/summary")
 def summary(start: Optional[dt.date] = None, end: Optional[dt.date] = None, s: Session = Depends(db)):
     if start and end and start > end: raise HTTPException(400, "Start date is after end date")
@@ -234,11 +265,19 @@ def summary(start: Optional[dt.date] = None, end: Optional[dt.date] = None, s: S
 
 @r.get("/dashboard")
 def dashboard(today: Optional[dt.date] = None, s: Session = Depends(db)):
-    t = today or dt.date.today(); m = summarize(s, t.replace(day=1), t)
-    wd = {d["date"]: d["total"] for d in summarize(s, t - dt.timedelta(days=6), t)["daily"]}
+    t = today or dt.date.today()
+    month_start = t.replace(day=1)
+    week_start = t - dt.timedelta(days=6)
+    range_start = min(month_start, week_start)
+    rows = list(s.scalars(select(Purchase).where(Purchase.date >= range_start, Purchase.date <= t)))
+    month_rows = [p for p in rows if p.date >= month_start]
+    week_rows = [p for p in rows if p.date >= week_start]
+    today_rows = [p for p in rows if p.date == t]
+    m = _summarize_rows(month_rows, month_start, t)
+    wd = {d["date"]: d["total"] for d in _summarize_rows(week_rows, week_start, t)["daily"]}
     ds = [(t - dt.timedelta(days=i)).isoformat() for i in range(6, -1, -1)]
     recent = [uj(p) for p in s.scalars(select(Purchase).order_by(Purchase.date.desc(), Purchase.id.desc()).limit(5))]
-    return dict(today_total=summarize(s, t, t)["total"], month=m, last7=[dict(date=d, total=wd.get(d, 0)) for d in ds], recent=recent)
+    return dict(today_total=_summarize_rows(today_rows, t, t)["total"], month=m, last7=[dict(date=d, total=wd.get(d, 0)) for d in ds], recent=recent)
 
 # Web Push: one subscription is stored for each browser/device that opts in.
 @r.get("/push/public-key")

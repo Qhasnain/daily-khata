@@ -1,4 +1,4 @@
-import { useState, createContext, useContext, useCallback, useEffect, lazy, Suspense } from 'react'
+import { useState, createContext, useContext, useCallback, useEffect, useRef, lazy, Suspense } from 'react'
 import { LayoutDashboard, PlusCircle, Package, History, Calculator, Bell, CheckCircle2 } from 'lucide-react'
 const Dashboard = lazy(() => import('./pages/Dashboard'))
 const QuickAdd = lazy(() => import('./pages/QuickAdd'))
@@ -42,10 +42,16 @@ export default function App(){
     }).catch(()=>{})
   },[])
 
+  const toastTimer=useRef<number|null>(null)
   const toast=useCallback((m:string)=>{
     setMsg(m)
-    setTimeout(()=>setMsg(''),3000)
+    if(toastTimer.current!==null) window.clearTimeout(toastTimer.current)
+    toastTimer.current=window.setTimeout(()=>{
+      setMsg('')
+      toastTimer.current=null
+    },3000)
   },[])
+  useEffect(()=>()=>{if(toastTimer.current!==null) window.clearTimeout(toastTimer.current)},[])
   const go=(t:string)=>setTab(t)
 
   const enableDailyReminder=async()=>{

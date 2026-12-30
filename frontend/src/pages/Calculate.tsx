@@ -1,7 +1,5 @@
 import { useState } from 'react'
 import { Download } from 'lucide-react'
-import { jsPDF } from 'jspdf'
-import autoTable from 'jspdf-autotable'
 import { api, inr, dmy, iso, Summary, Purchase } from '../api'; import { useToast } from '../App'
 const d=(y:number,m:number,day:number)=>new Date(y,m,day); const t=new Date()
 const presets:Record<string,()=>[string,string]>={
@@ -28,7 +26,11 @@ export default function Calculate(){
     setPdfBusy(true)
     try{
       const p=new URLSearchParams();if(start)p.set('start',start);if(end)p.set('end',end)
-      const purchases=await api.get<Purchase[]>('/purchases?'+p)
+      const [purchases,{jsPDF},{default:autoTable}]=await Promise.all([
+        api.get<Purchase[]>('/purchases?'+p),
+        import('jspdf'),
+        import('jspdf-autotable')
+      ])
       const doc=new jsPDF({unit:'mm',format:'a4'})
       const pageWidth=doc.internal.pageSize.getWidth()
       doc.setTextColor(190,151,73);doc.setFont('times','bold');doc.setFontSize(27);doc.text('Q',14,21)
